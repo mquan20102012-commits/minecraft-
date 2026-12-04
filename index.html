@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Minecraft 3D - HTML/Three.js</title>
+  <style>
+    body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; user-select: none; }
+    #crosshair {
+      position: fixed; top: 50%; left: 50%;
+      width: 18px; height: 18px;
+      transform: translate(-50%, -50%);
+      pointer-events: none; z-index: 10;
+    }
+    #crosshair::before, #crosshair::after {
+      content: ''; position: absolute; background: rgba(255, 255, 255, 0.85);
+    }
+    #crosshair::before { top: 8px; left: 0; width: 18px; height: 2px; }
+    #crosshair::after { top: 0; left: 8px; width: 2px; height: 18px; }
+
+    #overlay {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
+      color: white; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      text-align: center; z-index: 20; cursor: pointer;
+    }
+    #overlay h1 { font-size: 36px; margin-bottom: 10px; letter-spacing: 2px; }
+    #overlay p { font-size: 16px; color: #ddd; margin: 4px 0; }
+
+    #hotbar {
+      position: fixed; bottom: 20px; left: 50%;
+      transform: translateX(-50%); display: flex; gap: 8px;
+      background: rgba(0, 0, 0, 0.5); padding: 8px; border-radius: 6px; z-index: 10;
+    }
+    .slot {
+      width: 52px; height: 52px; border: 3px solid #555;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      color: white; font-size: 12px; font-weight: bold; text-shadow: 1px 1px 2px black;
+    }
+    .slot.active { border-color: #fff; transform: scale(1.08); }
+  </style>
+</head>
+<body>
+  <div id="crosshair"></div>
+
+  <div id="overlay">
+    <h1>MINECRAFT WEB 3D</h1>
+    <p><b>Click chuột vào màn hình để bắt đầu chơi</b></p>
+    <p>WASD: Di chuyển | Space: Nhảy | Chuột trái: Đập khối | Chuột phải: Đặt khối</p>
+    <p>Phím 1 - 4: Đổi loại khối | ESC: Tạm dừng</p>
+  </div>
+
+  <div id="hotbar">
+    <div class="slot active" style="background:#559e38;">1<br>Cỏ</div>
+    <div class="slot" style="background:#79553a;">2<br>Đất</div>
+    <div class="slot" style="background:#808080;">3<br>Đá</div>
+    <div class="slot" style="background:#9c7a44;">4<br>Gỗ</div>
+  </div>
+
+  <!-- Import Three.js và PointerLockControls từ CDN -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+    // 1. Khởi tạo Scene, Camera, Renderer
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.Fog(0x87ceeb, 20, 65);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 6, 8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: false });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    // 2. Ánh sáng
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
+    dirLight.position.set(25, 45, 20);
+    scene.add(dirLight);
+
+    // 3. Tạo Texture pixel tự động bằng Canvas (không cần file ảnh ngoài)
+    function createBlockTexture(baseHex, noiseHex) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16; canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, 16, 16);
+      for (let x = 0; x < 16; x++) {
+        for (let y = 0; y < 16; y++) {
+          if (Math.random() > 0.55) {
+            ctx.fillStyle = noiseHex;
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter; // Giữ nét pixel vuông sắc nét
+      tex.minFilter = THREE.NearestFilter;
+      return tex;
+    }
+
+    const grassTopMat = new THREE.MeshLambertMaterial({ map: createBlockTexture('#559e38', '#46872d') });
+    const dirtMat     = new THREE.MeshLambertMaterial({ map: createBlockTexture('#79553a', '#63442d') });
+    const stoneMat    = new THREE.MeshLambertMaterial({ map: createBlockTexture('#808080', '#696969') });
+    const woodMat     = new THREE.MeshLambertMaterial({ map: createBlockTexture('#9c7a44', '#826333') });
+
+    // Khối cỏ có mặt trên xanh, các mặt bên nâu
+    const grassBlockMaterials = [dirtMat, dirtMat, grassTopMat, dirtMat, dirtMat, dirtMat];
+
+    const blockTypes = [
+      grassBlockMaterials, // 1: Cỏ
+      dirtMat,             // 2: Đất
+      stoneMat,            // 3: Đá
+      woodMat              // 4: Gỗ
+    ];
+    let currentBlockIndex = 0;
+
+    // 4. Quản lý thế giới khối (Voxel Map)
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const blocks = new Map(); // Lưu "x,y,z" -> Mesh
+    const blockMeshes = [];   // Mảng phục vụ Raycaster
+
+    function keyOf(x, y, z) { return `${x},${y},${z}`; }
+
+    function addBlock(x, y, z, typeIndex) {
+      const k = keyOf(x, y, z);
+      if (blocks.has(k)) return;
+      const mesh = new THREE.Mesh(boxGeo, blockTypes[typeIndex]);
+      mesh.position.set(x, y, z);
+      scene.add(mesh);
+      blocks.set(k, mesh);
+      blockMeshes.push(mesh);
+    }
+
+    function removeBlock(mesh) {
+      const { x, y, z } = mesh.position;
+      const k = keyOf(x, y, z);
+      if (!blocks.has(k)) return;
+      scene.remove(mesh);
+      blocks.delete(k);
+      const idx = blockMeshes.indexOf(mesh);
+      if (idx > -1) blockMeshes.splice(idx, 1);
+    }
+
+    // Sinh địa hình đồi nhỏ 24x24
+    const WORLD_RADIUS = 12;
+    for (let x = -WORLD_RADIUS; x <= WORLD_RADIUS; x++) {
+      for (let z = -WORLD_RADIUS; z <= WORLD_RADIUS; z++) {
+        const height = Math.floor(Math.sin(x * 0.25) * 1.5 + Math.cos(z * 0.25) * 1.5);
+        for (let y = -3; y <= height; y++) {
+          let type = 2; // Đá ở tầng dưới
+          if (y === height) type = 0; // Cỏ ở trên cùng
+          else if (y >= height - 1) type = 1; // Đất ở dưới cỏ
+          addBlock(x, y, z, type);
+        }
+      }
+    }
+
+    // 5. Điều khiển góc nhìn thứ nhất (PointerLock)
+    const controls = new PointerLockControls(camera, document.body);
+    const overlay = document.getElementById('overlay');
+
+    overlay.addEventListener('click', () => controls.lock());
+    controls.addEventListener('lock', () => overlay.style.display = 'none');
+    controls.addEventListener('unlock', () => overlay.style.display = 'flex');
+
+    // Chọn loại khối bằng phím 1 - 4
+    const slots = document.querySelectorAll('.slot');
+    window.addEventListener('keydown', (e) => {
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+        currentBlockIndex = Number(e.code.replace('Digit', '')) - 1;
+        slots.forEach((s, i) => s.classList.toggle('active', i === currentBlockIndex));
+      }
+    });
+
+    // 6. Đập khối & Đặt khối bằng Raycaster
+    const raycaster = new THREE.Raycaster();
+    raycaster.far = 7; // Tầm với tối đa 7 ô
+
+    window.addEventListener('mousedown', (e) => {
+      if (!controls.isLocked) return;
+      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+      const hits = raycaster.intersectObjects(blockMeshes);
+      if (hits.length === 0) return;
+
+      const hit = hits[0];
+      if (e.button === 0) {
+        // Chuột trái: Đập khối
+        removeBlock(hit.object);
+      } else if (e.button === 2) {
+        // Chuột phải: Đặt khối cạnh mặt vừa chạm
+        const pos = hit.object.position.clone().add(hit.face.normal);
+        // Không đặt đè lên vị trí người chơi đang đứng
+        const playerFoot = new THREE.Vector3(Math.round(camera.position.x), Math.round(camera.position.y - 1.5), Math.round(camera.position.z));
+        const playerHead = new THREE.Vector3(Math.round(camera.position.x), Math.round(camera.position.y - 0.5), Math.round(camera.position.z));
+        if (!pos.equals(playerFoot) && !pos.equals(playerHead)) {
+          addBlock(pos.x, pos.y, pos.z, currentBlockIndex);
+        }
+      }
+    });
+
+    // Chặn menu chuột phải mặc định của trình duyệt
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // 7. Vật lý di chuyển, trọng lực và va chạm đơn giản
+    const keys = {};
+    window.addEventListener('keydown', (e) => keys[e.code] = true);
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    let velocityY = 0;
+    let canJump = false;
+    const PLAYER_HEIGHT = 1.65;
+
+    function hasBlockAt(x, y, z) {
+      return blocks.has(keyOf(Math.round(x), Math.round(y), Math.round(z)));
+    }
+
+    let prevTime = performance.now();
+    function animate() {
+      requestAnimationFrame(animate);
+      const time = performance.now();
+      const dt = Math.min((time - prevTime) / 1000, 0.05);
+      prevTime = time;
+
+      if (controls.isLocked) {
+        const speed = 6.0;
+        const forward = new THREE.Vector3();
+        camera.getWorldDirection(forward);
+        forward.y = 0;
+        forward.normalize();
+
+        const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+        const move = new THREE.Vector3();
+
+        if (keys['KeyW']) move.add(forward);
+        if (keys['KeyS']) move.sub(forward);
+        if (keys['KeyD']) move.add(right);
+        if (keys['KeyA']) move.sub(right);
+        if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed * dt);
+
+        // Kiểm tra va chạm ngang (trục X và Z riêng biệt để trượt mượt dọc tường)
+        const nextX = camera.position.x + move.x;
+        if (!hasBlockAt(nextX, camera.position.y - 1.2, camera.position.z) &&
+            !hasBlockAt(nextX, camera.position.y - 0.3, camera.position.z)) {
+          camera.position.x = nextX;
+        }
+
+        const nextZ = camera.position.z + move.z;
+        if (!hasBlockAt(camera.position.x, camera.position.y - 1.2, nextZ) &&
+            !hasBlockAt(camera.position.x, camera.position.y - 0.3, nextZ)) {
+          camera.position.z = nextZ;
+        }
+
+        // Nhảy & Trọng lực
+        if (keys['Space'] && canJump) {
+          velocityY = 7.2;
+          canJump = false;
+        }
+        velocityY -= 20.0 * dt;
+        camera.position.y += velocityY * dt;
+
+        // Va chạm mặt đất
+        const footY = camera.position.y - PLAYER_HEIGHT;
+        if (hasBlockAt(camera.position.x, Math.floor(footY + 0.5), camera.position.z) && velocityY <= 0) {
+          camera.position.y = Math.floor(footY + 0.5) + 0.5 + PLAYER_HEIGHT;
+          velocityY = 0;
+          canJump = true;
+        }
+
+        // Hồi sinh nếu rơi khỏi bản đồ
+        if (camera.position.y < -15) {
+          camera.position.set(0, 8, 0);
+          velocityY = 0;
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
